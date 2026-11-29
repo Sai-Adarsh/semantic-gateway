@@ -569,3 +569,46 @@ async fn accepts_escaped_json_for_an_in_limit_utf8_prompt() {
     let completion: Value = response.json().await.unwrap();
     assert_eq!(completion["answer"], format!("Fixture response for: {prompt}"));
 }
+
+#[tokio::test]
+async fn does_not_cache_completion_bodies_from_upstream_redirects() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = Router::new().route("/generate", post({
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [("Location", "/replacement")],
+                        Json(json!({"choices":[{"message":{"content":"redirect body"}}]})),
+                    ).into_response();
+                }
+                Json(json!({"choices":[{"message":{"content":"fresh answer"}}]})).into_response()
+            }
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/generate", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let gateway = Gateway::start(&[
+        ("GATEWAY_API_KEY", KEY),
+        ("EMBEDDING_URL", &upstream_url),
+        ("GENERATION_URL", &upstream_url),
+        ("EMBEDDING_MODEL", "fixture"),
+        ("GENERATION_MODEL", "fixture"),
+    ], false).await;
+
+    let request = json!({"prompt":"same prompt", "exact_only":true});
+    let response = gateway.generate(request.clone()).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    for expected_hit in [false, true] {
+        let response = gateway.generate(request.clone()).await.error_for_status().unwrap();
+        let completion: Value = response.json().await.unwrap();
+        assert_eq!(completion["answer"], "fresh answer");
+        assert_eq!(completion["cache_hit"], expected_hit);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    upstream.abort();
+}

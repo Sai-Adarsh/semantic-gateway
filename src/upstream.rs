@@ -39,7 +39,11 @@ impl Endpoint {
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
-        let mut response = request.send().await?.error_for_status()?;
+        let mut response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("upstream returned HTTP {}", status.as_u16()).into());
+        }
         let too_large = "upstream response exceeds 1 MiB";
         if response
             .content_length()
