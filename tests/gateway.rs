@@ -612,3 +612,53 @@ async fn does_not_cache_completion_bodies_from_upstream_redirects() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     upstream.abort();
 }
+
+#[tokio::test]
+async fn rejects_embedding_results_that_do_not_match_the_single_input() {
+    let generation_calls = Arc::new(AtomicUsize::new(0));
+    let upstream = Router::new()
+        .route("/embed", post(|Json(body): Json<Value>| async move {
+            let data = match body["input"].as_str().unwrap() {
+                "wrong index" => json!([{"index": 1, "embedding": [1.0, 0.0]}]),
+                "too many" => json!([
+                    {"index": 0, "embedding": [1.0, 0.0]},
+                    {"index": 1, "embedding": [0.0, 1.0]},
+                ]),
+                _ => json!([{"index": 0, "embedding": [1.0, 0.0]}]),
+            };
+            Json(json!({"data": data}))
+        }))
+        .route("/generate", post({
+            let calls = generation_calls.clone();
+            move || async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Json(json!({"choices": [{"message": {"content": "expected answer"}}]}))
+            }
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}", listener.local_addr().unwrap());
+    let embed_url = format!("{upstream_url}/embed");
+    let generate_url = format!("{upstream_url}/generate");
+    let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let gateway = Gateway::start(&[
+        ("GATEWAY_API_KEY", KEY),
+        ("EMBEDDING_URL", &embed_url),
+        ("GENERATION_URL", &generate_url),
+        ("EMBEDDING_MODEL", "fixture"),
+        ("GENERATION_MODEL", "fixture"),
+    ], false).await;
+
+    for prompt in ["wrong index", "too many"] {
+        let response = gateway.generate(json!({"prompt": prompt})).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{prompt}");
+    }
+    assert_eq!(generation_calls.load(Ordering::Relaxed), 0);
+    for (prompt, hit) in [("valid prompt", false), ("same meaning", true)] {
+        let response = gateway.generate(json!({"prompt": prompt})).await.error_for_status().unwrap();
+        let result: Value = response.json().await.unwrap();
+        assert_eq!(result["answer"], "expected answer");
+        assert_eq!(result["cache_hit"], hit);
+    }
+    assert_eq!(generation_calls.load(Ordering::Relaxed), 1);
+    upstream.abort();
+}
