@@ -69,6 +69,8 @@ struct Embeddings {
 
 #[derive(Deserialize)]
 struct Embedding {
+    #[serde(default)]
+    index: usize,
     embedding: Vec<f64>,
 }
 
@@ -114,7 +116,12 @@ impl Backend {
                     "input": prompt,
                     "encoding_format": "float"
                 })).await?;
-                response.data.into_iter().next().ok_or("missing embedding")?.embedding
+                let [embedding]: [Embedding; 1] = response.data.try_into()
+                    .map_err(|_| "expected exactly one upstream embedding")?;
+                if embedding.index != 0 {
+                    return Err("upstream embedding index must be zero for one prompt".into());
+                }
+                embedding.embedding
             }
         };
         cache::normalize(vector).ok_or_else(|| "upstream returned an invalid embedding".into())
