@@ -37,6 +37,8 @@ Send the gateway key as a bearer token to `/generate` and `/metrics`. Upstream k
 
 Prompts are limited to 8192 UTF-8 bytes after JSON decoding. The HTTP request body is limited to 64 KiB.
 
+The gateway sends one prompt per embedding request and expects one vector. A supplied index must be zero.
+
 Embedding and generation response bodies are limited to 1 MiB each. The gateway returns HTTP 502 when an upstream response exceeds that limit or has a non-2xx status.
 
 Each process serves one tenant and one generation policy. Use separate instances for different authorization scopes.
