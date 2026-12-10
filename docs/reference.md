@@ -2,7 +2,7 @@
 
 [Quick start](../README.md). Run commands from the repository root.
 
-This Rust HTTP gateway reuses chat completions for repeat prompts and close embedding matches.
+This Rust HTTP gateway reuses chat completions for identical prompts or prompts with similar embeddings.
 
 ## Local run
 
@@ -22,7 +22,7 @@ curl -sS http://127.0.0.1:8090/metrics
 
 The demo uses lexical vectors and echo responses. The first two prompts map to the same vector. The three requests yield a miss, a hit, then a miss. On a fresh instance, `semantic_generation_calls_total` records two calls.
 
-## Real embeddings and completions
+## Configure upstream models
 
 Set the model IDs and full upstream URLs. The gateway uses the OpenAI-compatible interfaces for [embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
@@ -48,7 +48,7 @@ Each process serves one tenant and one generation policy. Use separate instances
 Entries expire after ten minutes by default. When the cache is full, it evicts the least recently used entry. The gateway stores each generated answer under its original prompt.
 
 - **Exact hit.** A stored prompt match skips embedding and returns `similarity: null` with `cache_hit: true`.
-- **Semantic lookup.** On an exact miss, the gateway embeds the prompt and returns the best cosine match if it exceeds 0.98 by default. Otherwise it calls the generation endpoint and caches the result. A semantic hit never creates an exact entry for the matching query.
+- **Semantic lookup.** On an exact miss, the gateway embeds the prompt. It reuses the cached answer with the highest cosine similarity if that score exceeds the default threshold of 0.98. Otherwise it calls the generation endpoint and caches the result. A semantic hit never creates an exact entry for the matching query.
 - **Exact-only request.** Send `"exact_only":true` to cache repeated prompt text. On a miss, the gateway skips embedding and cosine lookup. An exact-only entry is eligible for its original prompt.
 - **Uncached request.** Send `"cacheable":false` for a fresh answer. The gateway bypasses embedding and caching.
 
@@ -56,7 +56,7 @@ Cosine similarity can match prompts that require different answers. Measure the 
 
 ## Shared requests and overload
 
-Concurrent misses for the same prompt and cache mode share an in-flight request. Exact-only requests have their own group so they cannot inherit a semantic candidate. If both groups generate for the same prompt, the cache keeps the first stored answer and can add the semantic embedding to that entry. Work continues if the originating client disconnects. A response with `coalesced: true` joined an active request.
+Concurrent misses for the same prompt and cache mode share an in-flight request. Exact-only requests have their own group so they cannot inherit a semantic candidate. If both groups generate for the same prompt, the cache keeps the first stored answer and can add the semantic embedding to that entry. Work continues if the originating client disconnects. The response includes `coalesced: true` if the request joined an active group.
 
 | Setting | Limit |
 | --- | --- |
